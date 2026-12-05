@@ -102,9 +102,17 @@ internal static class JsonMerge
     private static Selection? Selected(JsonSyntax.Node? x) => x is null ? null : new(x.Raw, JsonNode.Parse(x.Raw));
 
     public static (string Text, List<ConflictRegion> Conflicts)? Compose(TextDocument b, TextDocument o, TextDocument t,
-        TextDocument selected, CancellationToken token)
+        TextDocument selected, bool normalizeLineEndings, CancellationToken token)
     {
-        var bs = JsonSyntax.TryParse(b.Text, token)?.Root; var os = JsonSyntax.TryParse(o.Text, token)?.Root; var ts = JsonSyntax.TryParse(t.Text, token)?.Root;
+        JsonSyntax.Node? Parse(TextDocument document)
+        {
+            // Only CR and LF are JSON whitespace. U+2028 and U+2029 may be literal string contents.
+            var text = normalizeLineEndings
+                ? document.Text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n')
+                : document.Text;
+            return JsonSyntax.TryParse(text, token)?.Root;
+        }
+        var bs = Parse(b); var os = Parse(o); var ts = Parse(t);
         if (bs is null || os is null || ts is null) return null;
         var regions = new List<ConflictRegion>();
         try

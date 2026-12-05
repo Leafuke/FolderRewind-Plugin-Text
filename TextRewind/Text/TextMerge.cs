@@ -31,14 +31,16 @@ internal static class TextMerge
         bool formatConflict = encodingChanged || globalConflict;
         if (profile == TextProfile.Json)
         {
-            var merged = JsonMerge.Compose(b, o, t, selected, token);
+            var resolveEndings = convertedO || convertedT;
+            var merged = JsonMerge.Compose(b, o, t, selected, resolveEndings, token);
             if (merged is null) return Whole();
             var text = merged.Value.Text;
-            if (uniform is not null)
+            if (resolveEndings)
             {
-                // JSON admits literal U+2028/U+2029 inside strings; ReplaceLineEndings would corrupt those values.
-                text = text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
-                if (uniform != "\n") text = text.Replace("\n", uniform, StringComparison.Ordinal);
+                var selectedLayout = globalConflict ? selected : convertedO ? o : t;
+                var formattedText = ApplyJsonLineEndings(text, selectedLayout, globalConflict, token);
+                if (formattedText is null) return Whole();
+                text = formattedText;
                 using var composed = JsonDocument.Parse(merged.Value.Text);
                 using var formatted = JsonDocument.Parse(text);
                 if (!JsonElement.DeepEquals(composed.RootElement, formatted.RootElement)) return Whole();
@@ -133,6 +135,38 @@ internal static class TextMerge
             if (k < output.Count - 1 || finalNewline) result.Append(uniform ?? (line.End.Length != 0 ? line.End : fallback));
         }
         return new("line", formatConflict, conflicts, TextDocument.Encode(result.ToString(), encoding));
+    }
+
+    // Keep independent field edits while applying the selected side's ordered line endings.
+    // Equal-count substitutions have corresponding lines. New lines in a mixed document use
+    // the nearest preceding mapped ending; unchanged rows always use their exact source ending.
+    private static string? ApplyJsonLineEndings(string text, TextDocument selected, bool selectFinalNewline, CancellationToken token)
+    {
+        var lines = TextDocument.SplitLines(text, 3 * TextDocument.MaximumLines);
+        if (lines is null || lines.Count == 0) return null;
+        var endings = new string?[lines.Count];
+        if (selected.UniformEnding is null)
+        {
+            var edits = LineChanges.Diff(selected.Lines, lines, token);
+            if (edits is null) return null;
+            var mapping = LineChanges.Alignment(selected.Lines.Count, edits);
+            foreach (var edit in edits.Where(e => e.Added == e.Removed))
+                for (int k = 0; k < edit.Added; k++) mapping[edit.Base + k] = edit.Side + k;
+            for (int i = 0; i < mapping.Length; i++)
+                if (mapping[i] >= 0) endings[mapping[i]] = selected.Lines[i].End;
+        }
+        var fallback = selected.Lines.FirstOrDefault(l => l.End.Length > 0)?.End ?? "\n";
+        var finalNewline = selectFinalNewline ? selected.Format.HasFinalNewline : lines[^1].End.Length > 0;
+        var result = new System.Text.StringBuilder(text.Length);
+        for (int i = 0; i < lines.Count; i++)
+        {
+            result.Append(lines[i].Body);
+            if (i == lines.Count - 1 && !finalNewline) break;
+            var ending = selected.UniformEnding ?? endings[i];
+            if (!string.IsNullOrEmpty(ending)) fallback = ending;
+            result.Append(fallback);
+        }
+        return result.ToString();
     }
 
     // Insertion at a replacement boundary has an unambiguous order; two insertions at the same anchor do not.

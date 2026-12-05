@@ -121,6 +121,16 @@ internal sealed class TextProvider : IFileComparisonCapability, IMergeProviderCa
             var docs = await ReadInputs(views, path, lengths, token);
             if (docs is null) continue;
             var merged = TextMerge.Compute(path, docs[0], docs[1], docs[2], MergeDecisionKind.Ours, token);
+            // A mixed format can require a bounded alignment to the selected version. All offered
+            // choices must be constructible under the plan's declared decision mode.
+            if (merged.Mode == "json" && merged.FormatConflict && docs.Any(doc => doc.UniformEnding is null))
+            {
+                foreach (var choice in new[] { MergeDecisionKind.Theirs, MergeDecisionKind.Base })
+                {
+                    var alternative = TextMerge.Compute(path, docs[0], docs[1], docs[2], choice, token);
+                    if (alternative.Mode == "whole-file") { merged = alternative; break; }
+                }
+            }
             var groupId = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(path)));
             var state = JsonSerializer.SerializeToElement(new Plan(path, merged.Mode), Json);
             await plan.AddGroupAsync(new(groupId, Label(path, path), state), token);

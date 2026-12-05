@@ -51,6 +51,12 @@ internal sealed class TextDocument
         try { text = encoding.Codec.GetString(span[(encoding.Bom ? encoding.Codec.Preamble.Length : 0)..]); }
         catch (DecoderFallbackException) { return null; }
         if (text.Any(c => char.IsControl(c) && c is not ('\r' or '\n' or '\t' or '\f'))) return null;
+        var lines = SplitLines(text, MaximumLines);
+        return lines is null ? null : new(bytes, text, encoding, lines);
+    }
+
+    internal static List<SourceLine>? SplitLines(string text, int maximumLines)
+    {
         var lines = new List<SourceLine>();
         int start = 0;
         for (var i = 0; i < text.Length; i++)
@@ -60,10 +66,10 @@ internal sealed class TextDocument
             if (text[i] == '\r' && i + 1 < text.Length && text[i + 1] == '\n') i++;
             lines.Add(new(text[start..end], text[end..(i + 1)]));
             start = i + 1;
-            if (lines.Count > MaximumLines) return null;
+            if (lines.Count > maximumLines) return null;
         }
         if (start < text.Length) lines.Add(new(text[start..], ""));
-        return new(bytes, text, encoding, lines);
+        return lines.Count <= maximumLines ? lines : null;
     }
 
     public static TextDocument? DecodePrefix(byte[] bytes)

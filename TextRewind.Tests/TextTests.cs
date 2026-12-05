@@ -123,6 +123,33 @@ public sealed class TextTests
     }
 
     [TestMethod]
+    [DataRow(false, false)]
+    [DataRow(false, true)]
+    [DataRow(true, false)]
+    [DataRow(true, true)]
+    public void MixedJsonConflictUsesSelectedEndingsAndKeepsIndependentArrayEdit(bool baseHasFinalNewline, bool reverse)
+    {
+        var mixed = "{\r\n  \"value\":1,\n  \"raw\":\"a\u2028b\u2029c\",\r\n  \"list\":[\n    2\r\n  ]\n}"
+            + (baseHasFinalNewline ? "\r\n" : "");
+        var lf = mixed.Replace("\r\n", "\n", StringComparison.Ordinal);
+        // The side that converts the whole file also changes its final-newline state.
+        lf = baseHasFinalNewline ? lf[..^1] : lf + "\n";
+        string UpdateValue(string s) => s.Replace(":1,", ":9,", StringComparison.Ordinal);
+        string UpdateArray(string s) => s.Replace("    2", "    3", StringComparison.Ordinal);
+        var converted = UpdateValue(lf);
+        var other = UpdateArray(mixed);
+        foreach (var choice in new[] { MergeDecisionKind.Ours, MergeDecisionKind.Theirs, MergeDecisionKind.Base })
+        {
+            var result = Merge("a.json", mixed, reverse ? other : converted, reverse ? converted : other, choice);
+            Assert.IsTrue(result.FormatConflict);
+            Assert.IsEmpty(result.Conflicts, "Changing only array formatting does not conflict with an independent array edit.");
+            var selected = choice == MergeDecisionKind.Base ? mixed
+                : (choice == MergeDecisionKind.Ours) != reverse ? lf : mixed;
+            Assert.AreEqual(UpdateArray(UpdateValue(selected)), Value(result));
+        }
+    }
+
+    [TestMethod]
     public void StrictEncodingsRoundtripAndRejectUnsupportedSignatures()
     {
         foreach (var enc in new Encoding[] { new UTF8Encoding(false, true), new UTF8Encoding(true, true), new UnicodeEncoding(false, true, true), new UnicodeEncoding(true, true, true) })
