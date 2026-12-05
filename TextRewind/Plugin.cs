@@ -13,6 +13,7 @@ public sealed class Plugin : IFolderRewindPlugin
         if (context.PluginId != Id) throw new InvalidOperationException("Unexpected TextRewind plugin identity.");
         var bundle = new ContentBundle();
         context.RegisterCapability<IPluginCapability>(bundle);
+        context.RegisterCapability<IPluginCapability>(new TextProvider());
         return ValueTask.FromResult(PluginActivationResult.Empty);
     }
 

@@ -2,7 +2,7 @@
   "manifestVersion": 3,
   "pluginId": "com.folderrewind.textrewind",
   "name": "TextRewind",
-  "version": "0.1.0-preview.1",
+  "version": "0.1.0",
   "author": "FolderRewind",
   "description": "Text and configuration history",
   "localizedDescription": {
@@ -11,7 +11,7 @@
   },
   "pluginApi": {
     "major": 3,
-    "minor": 25
+    "minor": 26
   },
   "entryAssembly": "TextRewind.dll",
   "entryType": "TextRewind.Plugin",
@@ -27,7 +27,9 @@
   ],
   "capabilities": [
     "backupArtifactTransformer",
-    "restoreMaterializer"
+    "restoreMaterializer",
+    "mergeProvider",
+    "fileComparison"
   ],
   "artifactFormats": [
     {
@@ -95,5 +97,49 @@
       ]
     }
   ],
-  "hasBackupCompletionObserver": false
+  "hasBackupCompletionObserver": false,
+  "fileComparisonProviders": [
+    {
+      "providerId": "text",
+      "displayName": "Text comparison",
+      "localizedDisplayName": {
+        "zh-CN": "文本比较",
+        "en-US": "Text comparison"
+      },
+      "compatibleConfigKinds": [
+        {
+          "ownerId": "folderrewind.core",
+          "kindId": "default"
+        }
+      ]
+    }
+  ],
+  "mergeProviders": [
+    {
+      "providerId": "text",
+      "contractVersion": 1,
+      "displayName": "TextRewind",
+      "policies": [
+        {
+          "description": "Merge independent lines and JSON fields. Select a side for conflicts.",
+          "localizedDisplayName": {
+            "zh-CN": "文本与 JSON",
+            "en-US": "Text and JSON"
+          },
+          "localizedDescription": {
+            "zh-CN": "合并独立的行和 JSON 字段，冲突时选择一侧。"
+          },
+          "displayName": "Text and JSON",
+          "version": "1",
+          "policyId": "safe"
+        }
+      ],
+      "compatibleConfigKinds": [
+        {
+          "ownerId": "folderrewind.core",
+          "kindId": "default"
+        }
+      ]
+    }
+  ]
 }

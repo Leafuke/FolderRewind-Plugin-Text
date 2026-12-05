@@ -3,6 +3,8 @@
   <ItemGroup>
     <PackageReference Include="FolderRewind.Plugin.Abstractions" Version="[$(PluginApiPackageVersion)]" Private="false" />
     <None Update="manifest.json;settings.schema.json" CopyToOutputDirectory="PreserveNewest" />
+    <PackageReference Include="DiffPlex" Version="[1.9.0]" />
+    <None Update="DiffPlex-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" />
     <InternalsVisibleTo Include="TextRewind.Tests" />
   </ItemGroup>
 </Project>

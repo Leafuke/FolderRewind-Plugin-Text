@@ -38,7 +38,10 @@ internal sealed class BundleView : IArtifactFileView
         var bytes = new byte[(int)metadata.Length];
         await input.ReadExactlyAsync(bytes, token);
         if (await input.ReadAsync(new byte[1], token) != 0) throw new InvalidDataException("Oversized manifest.");
-        var state = JsonSerializer.Deserialize<ContentBundle.Manifest>(bytes, ContentBundle.Json);
+        ContentBundle.Manifest? state;
+        try { state = JsonSerializer.Deserialize<ContentBundle.Manifest>(bytes, ContentBundle.Json); }
+        catch (Exception error) when (error is JsonException or ArgumentException)
+        { throw new InvalidDataException("Invalid bundle manifest encoding.", error); }
         if (state is null || state.SchemaVersion != 1 || state.ConfigId != root.ConfigId || state.SourceId != root.FolderId ||
             state.VersionId != request.VersionId || string.IsNullOrEmpty(state.BoundaryFingerprint) || state.Files is null)
             throw new InvalidDataException("Invalid bundle manifest.");

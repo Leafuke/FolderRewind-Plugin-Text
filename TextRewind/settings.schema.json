@@ -1,1 +1,4 @@
-{"type":"object","properties":{},"additionalProperties":false}
+{
+  "schemaVersion": 1,
+  "settings": []
+}

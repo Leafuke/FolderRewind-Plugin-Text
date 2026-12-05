@@ -10,6 +10,14 @@ $root = (Resolve-Path "$PSScriptRoot/..").Path
 $NuGetConfig = (Resolve-Path -LiteralPath $NuGetConfig).Path
 $contract = Get-Content -Raw -LiteralPath $Provenance | ConvertFrom-Json
 $manifest = Get-Content -Raw -LiteralPath "$root/TextRewind/manifest.json" | ConvertFrom-Json
+if ($manifest.settingsSchema -cne 'settings.schema.json') { throw 'Unexpected plugin settings path.' }
+$settings = [Text.Json.JsonDocument]::Parse([IO.File]::ReadAllText("$root/TextRewind/settings.schema.json"))
+try {
+    if ($settings.RootElement.GetProperty('schemaVersion').GetInt32() -ne 1 -or
+        $settings.RootElement.GetProperty('settings').ValueKind -ne [Text.Json.JsonValueKind]::Array) {
+        throw 'Host plugin settings must declare schemaVersion 1 and a settings array.'
+    }
+} finally { $settings.Dispose() }
 $version = $manifest.version
 $api = "$($manifest.pluginApi.major).$($manifest.pluginApi.minor)"
 if ($contract.packageId -cne 'FolderRewind.Plugin.Abstractions' -or $contract.version -cne "$api.0" -or $contract.apiVersion -cne $api) { throw 'Manifest and SDK provenance differ.' }
@@ -38,7 +46,7 @@ try {
     try {
         $zip = [IO.Compression.ZipFile]::Open($temporary,'Create')
         try {
-            $inventory = @('TextRewind.dll','manifest.json','settings.schema.json')
+            $inventory = @('TextRewind.dll','DiffPlex.dll','DiffPlex-LICENSE.txt','manifest.json','settings.schema.json')
             foreach ($file in $inventory) {
                 $entry = $zip.CreateEntry($file,'Optimal')
                 $entry.LastWriteTime = [DateTimeOffset]::new(2000,1,1,0,0,0,[TimeSpan]::Zero)

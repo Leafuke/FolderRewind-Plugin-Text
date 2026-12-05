@@ -36,10 +36,13 @@ internal sealed class ContentBundle(long targetPackBytes = 64L * 1024 * 1024)
             if (capture.BaseRootArtifactId is not { } root || capture.BaseVersionId is null) throw new InvalidDataException("Missing baseline.");
             baseline = await BundleView.OpenAsync(new(request.Config, request.Folder, capture.BaseVersionId,
                 root, request.ReadableArtifacts, request.ArtifactRead), token);
-            if (baseline.BoundaryFingerprint != capture.BoundaryFingerprint) throw new InvalidDataException("Different capture boundaries.");
-            foreach (var file in baseline.Files) files.Add(file.RelativePath, file);
         }
         await using var prior = baseline;
+        if (prior is not null)
+        {
+            if (prior.BoundaryFingerprint != capture.BoundaryFingerprint) throw new InvalidDataException("Different capture boundaries.");
+            foreach (var file in prior.Files) files.Add(file.RelativePath, file);
+        }
         foreach (var path in capture.DeletedFiles)
             if (changed.Contains(path) || !files.Remove(path)) throw new InvalidDataException("Invalid deletion.");
         var added = capture.AddedFiles.ToHashSet(StringComparer.Ordinal);
@@ -73,7 +76,7 @@ internal sealed class ContentBundle(long targetPackBytes = 64L * 1024 * 1024)
         writer.Nodes.Add(new(rootAllocation.ArtifactId, rootAllocation.Staging, Format, 1, RestoreStrategyId,
             ArtifactCompleteness.Complete, request.Primary.CoreCaptureMode, dependencies));
         return new(OperationOutcome.Success, new(request.ExpectedGraphRevision, writer.Nodes, rootAllocation.ArtifactId), [])
-            { RequiresFullVerification = capture.Checkpoint || capture.Kind == ArtifactCaptureInputKind.Full };
+        { RequiresFullVerification = capture.Checkpoint || capture.Kind == ArtifactCaptureInputKind.Full };
     }
 
     internal static void CheckPath(string path)
@@ -91,6 +94,7 @@ internal sealed class ContentBundle(long targetPackBytes = 64L * 1024 * 1024)
         long bytes = 0;
         foreach (var file in files)
         {
+            if (file is null || file.Recipe is null || file.Sha256 is null) throw new InvalidDataException("Missing file recipe.");
             CheckPath(file.RelativePath);
             var recipe = file.Recipe;
             if (!paths.Add(file.RelativePath) || file.Length < 0 || file.Length > MaximumBytes - bytes ||
