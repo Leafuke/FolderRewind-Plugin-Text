@@ -1,0 +1,99 @@
+{
+  "manifestVersion": 3,
+  "pluginId": "com.folderrewind.textrewind",
+  "name": "TextRewind",
+  "version": "0.1.0-preview.1",
+  "author": "FolderRewind",
+  "description": "Text and configuration history",
+  "localizedDescription": {
+    "zh-CN": "文本与配置文件历史",
+    "en-US": "Text and configuration history"
+  },
+  "pluginApi": {
+    "major": 3,
+    "minor": 25
+  },
+  "entryAssembly": "TextRewind.dll",
+  "entryType": "TextRewind.Plugin",
+  "settingsSchema": "settings.schema.json",
+  "architectures": [
+    "any"
+  ],
+  "configKinds": [],
+  "requestedHostServices": [
+    "artifactRead",
+    "artifactTransformStaging",
+    "restoreMaterializationWorkspace"
+  ],
+  "capabilities": [
+    "backupArtifactTransformer",
+    "restoreMaterializer"
+  ],
+  "artifactFormats": [
+    {
+      "ownerId": "com.folderrewind.textrewind",
+      "formatId": "content-bundle",
+      "minimumVersion": 1,
+      "maximumVersion": 1,
+      "displayName": "Content Bundle v1"
+    }
+  ],
+  "artifactTransformers": [
+    {
+      "transformerId": "content-bundle",
+      "compatibleConfigKinds": [
+        {
+          "ownerId": "folderrewind.core",
+          "kindId": "default"
+        }
+      ],
+      "compatibleCoreModes": [
+        "full",
+        "smart"
+      ],
+      "compatibleCompleteness": [
+        "complete",
+        "partial"
+      ],
+      "parameterSchema": {
+        "type": "object",
+        "properties": {
+          "representation": {
+            "type": "string",
+            "enum": [
+              "incremental-v1"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "supportedFailureBehaviors": [
+        "keepPrimaryWithWarnings",
+        "requireTransform"
+      ],
+      "supportsIncrementalInput": true
+    }
+  ],
+  "restoreStrategies": [
+    {
+      "strategyId": "content-materializer",
+      "supportedFormats": [
+        {
+          "ownerId": "com.folderrewind.textrewind",
+          "formatId": "content-bundle",
+          "minimumVersion": 1,
+          "maximumVersion": 1
+        }
+      ],
+      "supportedCompleteness": [
+        "complete",
+        "partial"
+      ],
+      "supportedRestoreModes": [
+        "clean",
+        "overwrite"
+      ]
+    }
+  ],
+  "hasBackupCompletionObserver": false
+}
