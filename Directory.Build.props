@@ -4,8 +4,8 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
-    <Version>0.1.0</Version>
-    <PluginApiPackageVersion Condition="'$(PluginApiPackageVersion)' == ''">3.26.0</PluginApiPackageVersion>
+    <Version>0.2.0</Version>
+    <PluginApiPackageVersion Condition="'$(PluginApiPackageVersion)' == ''">3.27.0</PluginApiPackageVersion>
     <Deterministic>true</Deterministic>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <EnableSourceControlManagerQueries>false</EnableSourceControlManagerQueries>

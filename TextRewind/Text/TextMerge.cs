@@ -3,19 +3,29 @@ using System.Text.Json;
 
 namespace TextRewind;
 
-internal sealed record ConflictRegion(string? Pointer = null, int? BaseStart = null, int? BaseCount = null,
-    int? OursStart = null, int? OursCount = null, int? TheirsStart = null, int? TheirsCount = null);
-internal sealed record MergeContent(string Mode, bool FormatConflict, List<ConflictRegion> Conflicts, byte[] Bytes)
-{
-    public bool IsAutomatic => Mode != "whole-file" && !FormatConflict && Conflicts.Count == 0;
-}
-
 internal static class TextMerge
 {
-    public static MergeContent Compute(string path, TextDocument b, TextDocument o, TextDocument t, MergeDecisionKind choice, CancellationToken token)
+    public static MergeContent Compute(string path, TextDocument b, TextDocument o, TextDocument t,
+        Func<MergeUnit, MergeDecisionKind> decide, CancellationToken token)
     {
-        var selected = choice == MergeDecisionKind.Theirs ? t : choice == MergeDecisionKind.Base ? b : o;
-        MergeContent Whole() => new("whole-file", false, [], selected.Bytes);
+        TextDocument Side(MergeDecisionKind choice) => choice switch
+        {
+            MergeDecisionKind.Ours => o,
+            MergeDecisionKind.Theirs => t,
+            MergeDecisionKind.Base => b,
+            _ => throw new InvalidDataException("A fixed input side is required.")
+        };
+        MergeContent Whole() => new("whole-file", [MergeUnit.Whole], Side(decide(MergeUnit.Whole)).Bytes);
+        try
+        {
+            return Compose(path, b, o, t, new MergeChoices(decide), Side, Whole, token);
+        }
+        catch (MergeChoices.LimitExceeded) { return Whole(); }
+    }
+
+    private static MergeContent Compose(string path, TextDocument b, TextDocument o, TextDocument t, MergeChoices choices,
+        Func<MergeDecisionKind, TextDocument> side, Func<MergeContent> Whole, CancellationToken token)
+    {
         var profile = TextDocument.Classify(path);
         if (profile == TextProfile.Whole) return Whole();
         var documents = new[] { b, o, t };
@@ -26,26 +36,29 @@ internal static class TextMerge
         bool convertedO = baseHasLineEnds && o.UniformEnding is not null && b.UniformEnding != o.UniformEnding;
         bool convertedT = baseHasLineEnds && t.UniformEnding is not null && b.UniformEnding != t.UniformEnding;
         bool globalConflict = o.UniformEnding != t.UniformEnding && (convertedO && bodyT || convertedT && bodyO || convertedO && convertedT);
-        var uniform = globalConflict ? selected.UniformEnding : convertedO ? o.UniformEnding : convertedT ? t.UniformEnding : null;
-        var encoding = encodingChanged ? selected.Encoding : o.Encoding;
-        bool formatConflict = encodingChanged || globalConflict;
+        var layout = globalConflict ? side(choices.Pick(MergeUnit.Endings)) : convertedO ? o : convertedT ? t : b;
+        var uniform = globalConflict || convertedO || convertedT ? layout.UniformEnding : null;
+        var encoding = encodingChanged ? side(choices.Pick(MergeUnit.Encoding)).Encoding : o.Encoding;
+        bool distinctFinal = o.Format.HasFinalNewline != t.Format.HasFinalNewline;
+        var finalNewline = distinctFinal ? side(choices.Pick(MergeUnit.FinalNewline)).Format.HasFinalNewline : o.Format.HasFinalNewline;
         if (profile == TextProfile.Json)
         {
             var resolveEndings = convertedO || convertedT;
-            var merged = JsonMerge.Compose(b, o, t, selected, resolveEndings, token);
+            var merged = JsonMerge.Compose(b, o, t, choices, resolveEndings, token);
             if (merged is null) return Whole();
-            var text = merged.Value.Text;
-            if (resolveEndings)
+            var text = merged;
+            if (resolveEndings || distinctFinal)
             {
-                var selectedLayout = globalConflict ? selected : convertedO ? o : t;
-                var formattedText = ApplyJsonLineEndings(text, selectedLayout, globalConflict, token);
+                var formattedText = resolveEndings
+                    ? ApplySelectedLineEndings(text, layout, finalNewline, token)
+                    : SetFinalNewline(text, finalNewline, layout.UniformEnding ?? "\n");
                 if (formattedText is null) return Whole();
                 text = formattedText;
-                using var composed = JsonDocument.Parse(merged.Value.Text);
+                using var composed = JsonDocument.Parse(merged);
                 using var formatted = JsonDocument.Parse(text);
                 if (!JsonElement.DeepEquals(composed.RootElement, formatted.RootElement)) return Whole();
             }
-            return new("json", formatConflict, merged.Value.Conflicts, TextDocument.Encode(text, encoding));
+            return choices.Result("json", TextDocument.Encode(text, encoding));
         }
 
         var left = LineChanges.Diff(b.Lines, o.Lines, token);
@@ -56,7 +69,6 @@ internal static class TextMerge
         left = LineChanges.ExpandAmbiguous(b.Lines, o.Lines, left, right);
         right = LineChanges.ExpandAmbiguous(b.Lines, t.Lines, right, originalLeft);
         var output = new List<SourceLine>();
-        var conflicts = new List<ConflictRegion>();
         int cursor = 0, i = 0, j = 0;
         SourceLine Common(int k)
         {
@@ -65,12 +77,16 @@ internal static class TextMerge
         }
         string MergeEnd(string original, string ours, string theirs)
         {
-            if (globalConflict) return selected == o ? ours : selected == t ? theirs : original;
+            if (globalConflict) return layout == o ? ours : layout == t ? theirs : original;
             if (ours == theirs) return ours;
             if (ours == original) return theirs;
             if (theirs == original) return ours;
-            formatConflict = true;
-            return selected == o ? ours : selected == t ? theirs : original;
+            return choices.Pick(MergeUnit.Endings) switch
+            {
+                MergeDecisionKind.Ours => ours,
+                MergeDecisionKind.Theirs => theirs,
+                _ => original
+            };
         }
         void AppendChange(Edit edit, bool fromOurs)
         {
@@ -116,34 +132,59 @@ internal static class TextMerge
             var tc = right[j - 1].Side + right[j - 1].Added + end - right[j - 1].End - ts;
             var ours = o.Lines.GetRange(os, oc); var theirs = t.Lines.GetRange(ts, tc);
             AppendBefore(start);
-            if (ours.SequenceEqual(theirs)) output.AddRange(ours);
-            else
+            var baseline = b.Lines.GetRange(start, end - start);
+            var chosen = ours;
+            bool sameBodies = ours.Select(l => l.Body).SequenceEqual(theirs.Select(l => l.Body));
+            if (!sameBodies)
             {
-                conflicts.Add(new(null, start + 1, end - start, os + 1, oc, ts + 1, tc));
-                output.AddRange(selected == o ? ours : selected == t ? theirs : b.Lines.GetRange(start, end - start));
+                var region = new ConflictRegion(null, start + 1, end - start, os + 1, oc, ts + 1, tc);
+                chosen = choices.Pick(new("line", region)) switch
+                {
+                    MergeDecisionKind.Ours => ours,
+                    MergeDecisionKind.Theirs => theirs,
+                    _ => baseline
+                };
             }
+            if (oc == tc && oc == baseline.Count)
+                for (int k = 0; k < chosen.Count; k++)
+                    output.Add(chosen[k] with { End = MergeEnd(baseline[k].End, ours[k].End, theirs[k].End) });
+            else if (sameBodies)
+            {
+                // The two sides can insert identical lines with different terminators. Those
+                // lines have no base counterpart, so the choice concerns their format only.
+                string original = b.UniformEnding ?? (start > 0 ? b.Lines[start - 1].End : "");
+                for (int k = 0; k < chosen.Count; k++)
+                    output.Add(chosen[k] with { End = MergeEnd(original, ours[k].End, theirs[k].End) });
+            }
+            else
+                output.AddRange(chosen);
             cursor = end;
         }
         AppendBefore(b.Lines.Count);
-        var fallback = uniform ?? selected.UniformEnding ?? documents.SelectMany(d => d.Lines).FirstOrDefault(l => l.End.Length != 0)?.End ?? "\n";
-        var finalNewline = o.Format.HasFinalNewline == t.Format.HasFinalNewline ? o.Format.HasFinalNewline
-            : o.Format.HasFinalNewline == b.Format.HasFinalNewline ? t.Format.HasFinalNewline : o.Format.HasFinalNewline;
+        var fallback = uniform ?? documents.SelectMany(d => d.Lines).FirstOrDefault(l => l.End.Length != 0)?.End ?? "\n";
         var result = new System.Text.StringBuilder();
         for (int k = 0; k < output.Count; k++)
         {
             var line = output[k]; result.Append(line.Body);
             if (k < output.Count - 1 || finalNewline) result.Append(uniform ?? (line.End.Length != 0 ? line.End : fallback));
         }
-        return new("line", formatConflict, conflicts, TextDocument.Encode(result.ToString(), encoding));
+        var mergedText = globalConflict && layout.UniformEnding is null
+            ? ApplySelectedLineEndings(result.ToString(), layout, finalNewline, token)
+            : SetFinalNewline(result.ToString(), finalNewline, fallback);
+        return mergedText is null ? Whole() : choices.Result("line", TextDocument.Encode(mergedText, encoding));
     }
+
+    private static string SetFinalNewline(string text, bool finalNewline, string ending)
+        => finalNewline ? (text.EndsWith('\r') || text.EndsWith('\n') ? text : text + ending) : text.TrimEnd('\r', '\n');
 
     // Keep independent field edits while applying the selected side's ordered line endings.
     // Equal-count substitutions have corresponding lines. New lines in a mixed document use
     // the nearest preceding mapped ending; unchanged rows always use their exact source ending.
-    private static string? ApplyJsonLineEndings(string text, TextDocument selected, bool selectFinalNewline, CancellationToken token)
+    private static string? ApplySelectedLineEndings(string text, TextDocument selected, bool finalNewline, CancellationToken token)
     {
         var lines = TextDocument.SplitLines(text, 3 * TextDocument.MaximumLines);
-        if (lines is null || lines.Count == 0) return null;
+        if (lines is null) return null;
+        if (lines.Count == 0) return finalNewline ? selected.UniformEnding ?? "\n" : "";
         var endings = new string?[lines.Count];
         if (selected.UniformEnding is null)
         {
@@ -156,7 +197,6 @@ internal static class TextMerge
                 if (mapping[i] >= 0) endings[mapping[i]] = selected.Lines[i].End;
         }
         var fallback = selected.Lines.FirstOrDefault(l => l.End.Length > 0)?.End ?? "\n";
-        var finalNewline = selectFinalNewline ? selected.Format.HasFinalNewline : lines[^1].End.Length > 0;
         var result = new System.Text.StringBuilder(text.Length);
         for (int i = 0; i < lines.Count; i++)
         {
@@ -166,7 +206,7 @@ internal static class TextMerge
             if (!string.IsNullOrEmpty(ending)) fallback = ending;
             result.Append(fallback);
         }
-        return result.ToString();
+        return SetFinalNewline(result.ToString(), finalNewline, fallback);
     }
 
     // Insertion at a replacement boundary has an unambiguous order; two insertions at the same anchor do not.

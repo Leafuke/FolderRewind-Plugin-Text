@@ -9,7 +9,7 @@ public sealed class TextTests
 {
     private static TextDocument Doc(string value) => TextDocument.Decode(Encoding.UTF8.GetBytes(value))!;
     private static MergeContent Merge(string path, string b, string o, string t, MergeDecisionKind side = MergeDecisionKind.Ours)
-        => TextMerge.Compute(path, Doc(b), Doc(o), Doc(t), side, default);
+        => TextMerge.Compute(path, Doc(b), Doc(o), Doc(t), _ => side, default);
     private static string Value(MergeContent output) => TextDocument.Decode(output.Bytes)!.Text;
 
     [TestMethod]
@@ -106,7 +106,7 @@ public sealed class TextTests
         Assert.IsTrue(mixed.IsAutomatic);
         Assert.AreEqual("A\nb\nc\r\nd", Value(mixed));
         var final = Merge("a.txt", "a", "a\n", "A");
-        Assert.IsTrue(final.IsAutomatic);
+        Assert.IsTrue(final.Units.Contains(MergeUnit.FinalNewline));
         Assert.AreEqual("A\n", Value(final));
     }
 

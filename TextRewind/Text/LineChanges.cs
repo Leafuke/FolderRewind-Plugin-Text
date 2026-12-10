@@ -10,6 +10,7 @@ internal sealed record Edit(int Base, int Removed, int Side, int Added)
 
 internal static class LineChanges
 {
+    internal const long MaximumAlignmentWork = 8_000_000;
     private sealed class BodyChunker : IChunker
     {
         public IReadOnlyList<string> Chunk(string text) => text.Length == 0 ? [] : text.Split('\n');
@@ -23,7 +24,7 @@ internal static class LineChanges
         while (oldEnd > prefix && newEnd > prefix && left[oldEnd - 1].Body == right[newEnd - 1].Body) { oldEnd--; newEnd--; }
         var n = oldEnd - prefix; var m = newEnd - prefix;
         if (n == 0 || m == 0) return n + m == 0 ? [] : [new(prefix, n, prefix, m)];
-        if ((long)n * m > 8_000_000) return null;
+        if ((long)n * m > MaximumAlignmentWork) return null;
         token.ThrowIfCancellationRequested();
         // An explicit marker distinguishes a single empty line from an empty document.
         string Join(IReadOnlyList<SourceLine> lines, int count) =>

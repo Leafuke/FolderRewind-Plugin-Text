@@ -9,6 +9,7 @@ namespace TextRewind;
 // Utf8JsonReader offsets refer to the transcoded UTF-8 buffer, including for UTF-16 source documents.
 internal sealed class JsonSyntax
 {
+    internal const int MaximumNodes = 100_000;
     internal sealed record Member(string Name, string Before, string KeyAndColon, Node Value);
     internal sealed class Node(string source, int start, int line, JsonTokenType kind)
     {
@@ -16,6 +17,8 @@ internal sealed class JsonSyntax
         public int Start { get; } = start;
         public int Line { get; } = line;
         public int End { get; set; }
+        public int LastLine { get; set; }
+        public int SubtreeNodes { get; set; }
         public JsonTokenType Kind { get; } = kind;
         public string Raw => Source[Start..End];
         public List<Member> Members { get; } = [];
@@ -60,7 +63,8 @@ internal sealed class JsonSyntax
 
     private Node ReadNode(ref Utf8JsonReader reader, CancellationToken token)
     {
-        if (++_nodes > 100_000) throw new JsonException("JSON node limit exceeded.");
+        int firstNode = ++_nodes;
+        if (firstNode > MaximumNodes) throw new JsonException("JSON node limit exceeded.");
         token.ThrowIfCancellationRequested();
         var start = _characters[(int)reader.TokenStartIndex]; var line = Array.BinarySearch(_lineStarts, start);
         var node = new Node(_text, start, line >= 0 ? line + 1 : ~line, reader.TokenType);
@@ -88,6 +92,9 @@ internal sealed class JsonSyntax
         }
         else if (node.Kind == JsonTokenType.String) _ = reader.GetString();
         node.End = _characters[(int)reader.BytesConsumed];
+        var last = Array.BinarySearch(_lineStarts, node.End - 1);
+        node.LastLine = last >= 0 ? last + 1 : ~last;
+        node.SubtreeNodes = _nodes - firstNode + 1;
         return node;
     }
 }
@@ -101,8 +108,8 @@ internal static class JsonMerge
     private static string Escape(string key) => key.Replace("~", "~0", StringComparison.Ordinal).Replace("/", "~1", StringComparison.Ordinal);
     private static Selection? Selected(JsonSyntax.Node? x) => x is null ? null : new(x.Raw, JsonNode.Parse(x.Raw));
 
-    public static (string Text, List<ConflictRegion> Conflicts)? Compose(TextDocument b, TextDocument o, TextDocument t,
-        TextDocument selected, bool normalizeLineEndings, CancellationToken token)
+    public static string? Compose(TextDocument b, TextDocument o, TextDocument t,
+        MergeChoices choices, bool normalizeLineEndings, CancellationToken token)
     {
         JsonSyntax.Node? Parse(TextDocument document)
         {
@@ -114,7 +121,7 @@ internal static class JsonMerge
         }
         var bs = Parse(b); var os = Parse(o); var ts = Parse(t);
         if (bs is null || os is null || ts is null) return null;
-        var regions = new List<ConflictRegion>();
+        int potentialNodes = 0;
         try
         {
             var result = Merge(bs, os, ts, "") ?? throw new Unrepresentable();
@@ -122,7 +129,7 @@ internal static class JsonMerge
             var after = Spelling(bs.Source[bs.End..], os.Source[os.End..], ts.Source[ts.End..]);
             var text = before + result.Raw + after;
             if (JsonSyntax.TryParse(text, token) is null || !JsonNode.DeepEquals(result.Expected, JsonNode.Parse(text))) return null;
-            return (text, regions);
+            return text;
         }
         catch (Unrepresentable) { return null; }
         catch (JsonException) { return null; }
@@ -131,16 +138,21 @@ internal static class JsonMerge
         Selection? Merge(JsonSyntax.Node? baseline, JsonSyntax.Node? ours, JsonSyntax.Node? theirs, string pointer)
         {
             token.ThrowIfCancellationRequested();
-            if (Equal(ours, theirs)) return Selected(ours);
-            if (Equal(baseline, ours)) return Selected(theirs);
-            if (Equal(baseline, theirs)) return Selected(ours);
+            if (pointer.Length > 8192) throw new Unrepresentable();
+            if (Equal(ours, theirs)) return Fixed(ours);
+            if (Equal(baseline, ours)) return Fixed(theirs);
+            if (Equal(baseline, theirs)) return Fixed(ours);
             if (baseline?.Kind != JsonTokenType.StartObject || ours?.Kind != JsonTokenType.StartObject || theirs?.Kind != JsonTokenType.StartObject)
             {
                 if (ours is not null && theirs is not null && JsonNode.DeepEquals(Selected(ours)!.Expected, Selected(theirs)!.Expected))
-                    return Selected(ours);
-                regions.Add(new(pointer, baseline?.Line, baseline is null ? 0 : 1, ours?.Line, ours is null ? 0 : 1, theirs?.Line, theirs is null ? 0 : 1));
-                return Selected(selected == o ? ours : selected == t ? theirs : baseline);
+                    return Fixed(ours);
+                CountPossible(Math.Max(baseline?.SubtreeNodes ?? 0, Math.Max(ours?.SubtreeNodes ?? 0, theirs?.SubtreeNodes ?? 0)));
+                static int? Count(JsonSyntax.Node? node) => node is null ? null : node.LastLine - node.Line + 1;
+                var region = new ConflictRegion(pointer, baseline?.Line, Count(baseline), ours?.Line, Count(ours), theirs?.Line, Count(theirs));
+                var selection = choices.Pick(new("json", region));
+                return Selected(selection == MergeDecisionKind.Ours ? ours : selection == MergeDecisionKind.Theirs ? theirs : baseline);
             }
+            CountPossible(1);
             var names = new LinkedList<string>();
             var positions = new Dictionary<string, LinkedListNode<string>>(StringComparer.Ordinal);
             foreach (var member in baseline.Members) positions.Add(member.Name, names.AddLast(member.Name));
@@ -184,6 +196,20 @@ internal static class JsonMerge
             }
             rendered.Append(Spelling(baseline.Tail, ours.Tail, theirs.Tail)).Append('}');
             return new(rendered.ToString(), expected);
+        }
+
+        Selection? Fixed(JsonSyntax.Node? node)
+        {
+            CountPossible(node?.SubtreeNodes ?? 0);
+            return Selected(node);
+        }
+
+        // Different choices at disjoint pointers may combine larger subtrees than any one
+        // complete input. Every advertised combination must still pass the strict output parser.
+        void CountPossible(int count)
+        {
+            if (count > JsonSyntax.MaximumNodes - potentialNodes) throw new Unrepresentable();
+            potentialNodes += count;
         }
     }
 
