@@ -12,6 +12,107 @@ public sealed class TextTests
         => TextMerge.Compute(path, Doc(b), Doc(o), Doc(t), _ => side, default);
     private static string Value(MergeContent output) => TextDocument.Decode(output.Bytes)!.Text;
 
+    private static string Sample(int count, params int[] edits) =>
+        string.Join('\n', Enumerable.Range(1, count).Select(i => edits.Contains(i) ? $"edit{i}" : $"row{i}"));
+
+    [TestMethod]
+    [DataRow("\n")]
+    [DataRow("\r\n")]
+    [DataRow("\r")]
+    public void IndependentDeletesLeaveZeroLinesButKeepAnActualBlankLine(string end)
+    {
+        var empty = Merge("a.txt", "a" + end + "b" + end, "a" + end, "b" + end);
+        Assert.IsTrue(empty.IsAutomatic);
+        Assert.IsEmpty(empty.Bytes);
+        var blank = Merge("a.txt", "a" + end + end + "b" + end, "a" + end + end, end + "b" + end);
+        Assert.AreEqual(end, Value(blank));
+    }
+
+    [TestMethod]
+    public void DistantEditsAreIndependentAndCoordinatesSurviveInsertions()
+    {
+        var b = Sample(6000);
+        var o = "header\n" + Sample(6000, 200, 5800);
+        var combined = Merge("a.md", b, o, Sample(6000, 3200));
+        Assert.IsTrue(combined.IsAutomatic);
+        Assert.AreEqual("header\n" + Sample(6000, 200, 3200, 5800), Value(combined));
+        var collision = Merge("a.md", b, o, b.Replace("row5800", "conflict"), MergeDecisionKind.Theirs);
+        Assert.AreEqual(new ConflictRegion(null, 5800, 1, 5801, 1, 5800, 1), collision.Conflicts.Single());
+        Assert.AreEqual(o.Replace("edit5800", "conflict"), Value(collision));
+    }
+
+    [TestMethod]
+    public void UnalignableBlockDoesNotSwallowDistantIndependentEdits()
+    {
+        string Body(string head, string middle, string tail) =>
+            head + "\nanchor\n" + string.Concat(Enumerable.Repeat(middle + "\n", 4000)) + "end\n" + tail;
+        var result = Merge("a.txt", Body("a", "x", "b"), Body("A", "y", "b"), Body("a", "z", "B"), MergeDecisionKind.Theirs);
+        Assert.AreEqual(4000, result.Conflicts.Single().BaseCount);
+        Assert.AreEqual(Body("A", "z", "B"), Value(result));
+    }
+
+    [TestMethod]
+    public void CrossingAnchorsAndRepeatedLinesPreserveBothDocumentsInOrder()
+    {
+        var a = Enumerable.Range(1, 6000).Select(i => i % 4 == 0 ? "repeat" : $"r{i}").ToList();
+        var b = a.Skip(3200).Concat(a.Take(3200)).ToList();
+        b.Insert(457, "added");
+        b.RemoveRange(5655, 10);
+        var left = Doc(string.Join('\n', a)).Lines;
+        var right = Doc(string.Join('\n', b)).Lines;
+        var rows = LineChanges.Rows(left, right, LineChanges.Diff(left, right, default)).ToArray();
+        CollectionAssert.AreEqual(a, rows.Where(r => r.LeftNumber.HasValue).Select(r => r.LeftText).ToList());
+        CollectionAssert.AreEqual(b, rows.Where(r => r.RightNumber.HasValue).Select(r => r.RightText).ToList());
+        Assert.IsTrue(rows.Where(r => r.Kind == FileDiffKind.Unchanged).All(r => r.LeftText == r.RightText));
+        using var canceled = new CancellationTokenSource();
+        canceled.Cancel();
+        Assert.ThrowsExactly<OperationCanceledException>(() => LineChanges.Diff(left, right, canceled.Token));
+    }
+
+    [TestMethod]
+    public async Task PreviewPrioritizesHunksBeforeContextAndKeepsRealLineNumbers()
+    {
+        async Task<FileComparisonResult?> Preview(int count, FileComparisonLimits limits, params int[] edits) =>
+            await Compare("a.md", Encoding.UTF8.GetBytes(Sample(count)), Encoding.UTF8.GetBytes(Sample(count, edits)), limits);
+        var late = await Preview(6000, FileComparisonLimits.Default, 5900);
+        Assert.IsTrue(late!.IsTruncated);
+        Assert.IsTrue(late.Lines.Any(l => l.RightNumber == 5900 && l.RightText == "edit5900"));
+        Assert.IsTrue(late.Lines.Any(l => l.RightNumber == 5897));
+        var sparse = await Preview(4000, FileComparisonLimits.Default, 200, 3800);
+        Assert.IsFalse(sparse!.IsTruncated);
+        CollectionAssert.AreEqual(new int?[] { 200, 3800 }, sparse.Lines
+            .Where(l => l.Kind == FileDiffKind.Modified).Select(l => l.LeftNumber).ToArray());
+        var tiny = await Preview(4000, new(512 * 1024, 2, 0, 600), 200, 3800);
+        CollectionAssert.AreEqual(new int?[] { 200, 3800 }, tiny!.Lines.Select(l => l.LeftNumber).ToArray());
+        Assert.IsTrue(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(tiny).Length <= 600);
+    }
+
+    [TestMethod]
+    public async Task ClippedLineShowsTheChangedScalarAndKeepsJsonPointer()
+    {
+        byte[] Content(string value) => Encoding.UTF8.GetBytes("{\"key\":\"" + new string('x', 5000) + value + new string('y', 5000) + "\"}");
+        var result = await Compare("a.json", Content("😀"), Content("😃"));
+        Assert.IsTrue(result!.IsTruncated);
+        Assert.AreEqual("/key", result.Fields.Single().Pointer);
+        var row = result.Lines.Single();
+        Assert.Contains("😀", row.LeftText!);
+        Assert.Contains("😃", row.RightText!);
+        Assert.IsTrue(row.RightText!.Length <= 4096);
+        Assert.DoesNotContain("�", row.RightText!);
+    }
+
+    [TestMethod]
+    public async Task EscapedByteBudgetAndLongFirstHunkDoNotHideLastHunk()
+    {
+        string Text(string value) => string.Join('\n', Enumerable.Repeat(value, 30)) + "\nanchor\n" + value;
+        var result = await Compare("a.txt", Encoding.UTF8.GetBytes(Text("中文")), Encoding.UTF8.GetBytes(Text("改动")),
+            new(4096, 32, 0, 650));
+        Assert.IsTrue(result!.IsTruncated);
+        Assert.IsTrue(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(result).Length <= 650);
+        Assert.AreEqual(1, result.Lines.First().LeftNumber);
+        Assert.AreEqual(32, result.Lines.Last().RightNumber);
+    }
+
     [TestMethod]
     public void IndependentJsonValuesPreserveSpellingAndSurroundingTrivia()
     {
