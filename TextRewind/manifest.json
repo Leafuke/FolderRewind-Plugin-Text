@@ -2,8 +2,8 @@
   "manifestVersion": 3,
   "pluginId": "com.folderrewind.textrewind",
   "name": "TextRewind",
-  "version": "0.2.0",
-  "author": "FolderRewind",
+  "version": "0.3.0",
+  "author": "Leafuke",
   "description": "Text and configuration history",
   "localizedDescription": {
     "zh-CN": "文本与配置文件历史",
@@ -11,7 +11,7 @@
   },
   "pluginApi": {
     "major": 3,
-    "minor": 27
+    "minor": 28
   },
   "entryAssembly": "TextRewind.dll",
   "entryType": "TextRewind.Plugin",
