@@ -63,7 +63,6 @@ internal static class TextMerge
 
         var left = LineChanges.Diff(b.Lines, o.Lines, token);
         var right = LineChanges.Diff(b.Lines, t.Lines, token);
-        if (left is null || right is null) return Whole();
         var lm = LineChanges.Alignment(b.Lines.Count, left); var rm = LineChanges.Alignment(b.Lines.Count, right);
         var originalLeft = left;
         left = LineChanges.ExpandAmbiguous(b.Lines, o.Lines, left, right);
@@ -161,6 +160,8 @@ internal static class TextMerge
             cursor = end;
         }
         AppendBefore(b.Lines.Count);
+        // Terminators belong to surviving lines. Encoding may still require a BOM.
+        if (output.Count == 0) return choices.Result("line", TextDocument.Encode("", encoding));
         var fallback = uniform ?? documents.SelectMany(d => d.Lines).FirstOrDefault(l => l.End.Length != 0)?.End ?? "\n";
         var result = new System.Text.StringBuilder();
         for (int k = 0; k < output.Count; k++)
@@ -189,7 +190,7 @@ internal static class TextMerge
         if (selected.UniformEnding is null)
         {
             var edits = LineChanges.Diff(selected.Lines, lines, token);
-            if (edits is null) return null;
+            if (edits.Any(edit => edit.Coarse)) return null;
             var mapping = LineChanges.Alignment(selected.Lines.Count, edits);
             foreach (var edit in edits.Where(e => e.Added == e.Removed))
                 for (int k = 0; k < edit.Added; k++) mapping[edit.Base + k] = edit.Side + k;

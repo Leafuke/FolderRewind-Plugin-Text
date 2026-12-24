@@ -43,6 +43,17 @@ public sealed partial class MergeProviderTests
     }
 
     [TestMethod]
+    public async Task PersistedAutomaticDeletionKeepsOnlyTheUtf16Preamble()
+    {
+        var encoding = new UnicodeEncoding(true, true, true);
+        byte[] Encode(string value) => [.. encoding.GetPreamble(), .. encoding.GetBytes(value)];
+        var input = Request("notes.txt", Encode("first\r\nlast\r\n"), Encode("last\r\n"), Encode("first\r\n"));
+        var plan = await Analyze(input);
+        Assert.IsTrue(plan.Subjects.Values.Single().IsAutomatic);
+        CollectionAssert.AreEqual(encoding.GetPreamble(), await BuildFromPersisted(input, plan, _ => MergeDecisionKind.Automatic));
+    }
+
+    [TestMethod]
     public async Task ResolvesSeparateLineAndFormatUnitsWithOriginalBytesAndStableIdentities()
     {
         const string path = "README.md";

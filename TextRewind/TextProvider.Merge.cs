@@ -54,10 +54,7 @@ internal sealed partial class TextProvider
             string mode = result.Mode;
             // All combinations of field/section choices must fit the selected mixed layout's
             // alignment budget, even when their unchanged common prefix and suffix are short.
-            long possibleLines = docs.Sum(doc => (long)doc.Lines.Count);
-            if (units.Contains(MergeUnit.Endings)
-                && docs.Any(doc => doc.UniformEnding is null && doc.Lines.Count * possibleLines > LineChanges.MaximumAlignmentWork))
-                mode = "whole-file";
+            if (UseWholeFileForLayout(docs, units)) mode = "whole-file";
             var proposal = mode == "whole-file" ? null : Propose(groupId, path, mode, signature, docs, units,
                 request.Limits.MaximumRecordBytes, remainingBytes, remainingSubjects, token);
             proposal ??= Propose(groupId, path, "whole-file", signature, docs, [MergeUnit.Whole],
@@ -119,6 +116,13 @@ internal sealed partial class TextProvider
             subjectList.Add(subject);
         }
         return new(group, subjectList.ToArray(), bytes);
+    }
+
+    private static bool UseWholeFileForLayout(TextDocument[] docs, IReadOnlyList<MergeUnit> units)
+    {
+        long possibleLines = docs.Sum(doc => (long)doc.Lines.Count);
+        return units.Contains(MergeUnit.Endings) && docs.Any(doc => doc.UniformEnding is null &&
+            LineChanges.AlignmentWork(doc.Lines.Count, possibleLines) > LineChanges.MaximumAlignmentWork);
     }
 
     private static LocalizedText UnitName(MergeUnit unit) => unit.Kind switch

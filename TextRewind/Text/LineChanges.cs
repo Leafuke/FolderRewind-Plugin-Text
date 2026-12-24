@@ -3,7 +3,7 @@ using FolderRewind.Plugin.Abstractions;
 
 namespace TextRewind;
 
-internal sealed record Edit(int Base, int Removed, int Side, int Added)
+internal sealed record Edit(int Base, int Removed, int Side, int Added, bool Coarse = false)
 {
     public int End => Base + Removed;
 }
@@ -11,27 +11,95 @@ internal sealed record Edit(int Base, int Removed, int Side, int Added)
 internal static class LineChanges
 {
     internal const long MaximumAlignmentWork = 8_000_000;
+    internal static long AlignmentWork(long n, long m) => (n + m) * (n + m) / 4;
     private sealed class BodyChunker : IChunker
     {
         public IReadOnlyList<string> Chunk(string text) => text.Length == 0 ? [] : text.Split('\n');
     }
 
-    // Exclude common edges before admitting the two-way differ's worst-case work.
-    public static List<Edit>? Diff(IReadOnlyList<SourceLine> left, IReadOnlyList<SourceLine> right, CancellationToken token)
+    public static List<Edit> Diff(IReadOnlyList<SourceLine> left, IReadOnlyList<SourceLine> right, CancellationToken token)
     {
-        int prefix = 0, oldEnd = left.Count, newEnd = right.Count;
-        while (prefix < oldEnd && prefix < newEnd && left[prefix].Body == right[prefix].Body) prefix++;
-        while (oldEnd > prefix && newEnd > prefix && left[oldEnd - 1].Body == right[newEnd - 1].Body) { oldEnd--; newEnd--; }
-        var n = oldEnd - prefix; var m = newEnd - prefix;
-        if (n == 0 || m == 0) return n + m == 0 ? [] : [new(prefix, n, prefix, m)];
-        if ((long)n * m > MaximumAlignmentWork) return null;
-        token.ThrowIfCancellationRequested();
-        // An explicit marker distinguishes a single empty line from an empty document.
-        string Join(IReadOnlyList<SourceLine> lines, int count) =>
-            string.Join('\n', Enumerable.Range(prefix, count).Select(i => "|" + lines[i].Body));
-        var blocks = new Differ().CreateDiffs(Join(left, n), Join(right, m), false, false, new BodyChunker()).DiffBlocks;
-        token.ThrowIfCancellationRequested();
-        return blocks.Select(b => new Edit(prefix + b.DeleteStartA, b.DeleteCountA, prefix + b.InsertStartB, b.InsertCountB)).ToList();
+        var result = new List<Edit>();
+        long remaining = MaximumAlignmentWork;
+        Align(0, left.Count, 0, right.Count, split: true);
+        return result;
+
+        void Align(int a, int endA, int b, int endB, bool split)
+        {
+            token.ThrowIfCancellationRequested();
+            while (a < endA && b < endB && left[a].Body == right[b].Body) { a++; b++; }
+            while (a < endA && b < endB && left[endA - 1].Body == right[endB - 1].Body) { endA--; endB--; }
+            int n = endA - a, m = endB - b;
+            if (n == 0 || m == 0 || n == 1 && m == 1)
+            {
+                if (n + m > 0) result.Add(new(a, n, b, m));
+                return;
+            }
+            // Charge all gaps to one budget. Very uneven replacements can also be expensive.
+            long work = AlignmentWork(n, m);
+            if (work > remaining)
+            {
+                if (split)
+                {
+                    foreach (var (x, y) in Anchors(left, a, endA, right, b, endB, token))
+                    {
+                        if (x != a || y != b) Align(a, x, b, y, split: false);
+                        a = x + 1; b = y + 1;
+                    }
+                    Align(a, endA, b, endB, split: false);
+                }
+                else result.Add(new(a, n, b, m, Coarse: true));
+                return;
+            }
+            remaining -= work;
+            // An explicit marker distinguishes a single empty line from an empty document.
+            static string Join(IReadOnlyList<SourceLine> lines, int start, int count) =>
+                string.Join('\n', Enumerable.Range(start, count).Select(i => "|" + lines[i].Body));
+            var blocks = new Differ().CreateDiffs(Join(left, a, n), Join(right, b, m), false, false, new BodyChunker()).DiffBlocks;
+            token.ThrowIfCancellationRequested();
+            foreach (var e in blocks) result.Add(new(a + e.DeleteStartA, e.DeleteCountA, b + e.InsertStartB, e.InsertCountB));
+        }
+    }
+
+    // Patience anchors are unique in both windows. The longest increasing subsequence
+    // excludes crossing matches and preserves coordinates after insertions/deletions.
+    private static (int, int)[] Anchors(IReadOnlyList<SourceLine> left, int a, int endA,
+        IReadOnlyList<SourceLine> right, int b, int endB, CancellationToken token)
+    {
+        Dictionary<string, int> Unique(IReadOnlyList<SourceLine> lines, int start, int end)
+        {
+            var positions = new Dictionary<string, int>(StringComparer.Ordinal);
+            for (int i = start; i < end; i++)
+            {
+                token.ThrowIfCancellationRequested();
+                var key = lines[i].Body;
+                if (!positions.TryAdd(key, i)) positions[key] = -1;
+            }
+            return positions;
+        }
+        var l = Unique(left, a, endA);
+        var r = Unique(right, b, endB);
+        var tails = new List<int>();
+        var previous = new int[endB - b];
+        for (int i = a; i < endA; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            var key = left[i].Body;
+            if (l[key] != i || !r.TryGetValue(key, out var j) || j < 0) continue;
+            int index = ~tails.BinarySearch(j);
+            previous[j - b] = index == 0 ? -1 : tails[index - 1];
+            if (index == tails.Count) tails.Add(j);
+            else tails[index] = j;
+        }
+        var pairs = new (int, int)[tails.Count];
+        if (tails.Count == 0) return pairs;
+        int y = tails[^1];
+        for (int i = pairs.Length - 1; i >= 0; i--)
+        {
+            pairs[i] = (l[right[y].Body], y);
+            y = previous[y - b];
+        }
+        return pairs;
     }
 
     public static int[] Alignment(int count, IReadOnlyList<Edit> edits)
@@ -92,8 +160,10 @@ internal static class LineChanges
             for (int i = 0; i < Math.Max(e.Removed, e.Added); i++)
             {
                 int? x = i < e.Removed ? left++ : null, y = i < e.Added ? right++ : null;
-                yield return new(x + 1, x is null ? null : a[x.Value].Body, y + 1, y is null ? null : b[y.Value].Body,
-                    x is null ? FileDiffKind.Added : y is null ? FileDiffKind.Deleted : FileDiffKind.Modified);
+                var l = x is null ? null : a[x.Value].Body;
+                var r = y is null ? null : b[y.Value].Body;
+                yield return new(x + 1, l, y + 1, r, x is null ? FileDiffKind.Added :
+                    y is null ? FileDiffKind.Deleted : l == r ? FileDiffKind.Unchanged : FileDiffKind.Modified);
             }
         }
         while (left < a.Count) yield return new(left + 1, a[left++].Body, right + 1, b[right++].Body, FileDiffKind.Unchanged);
